@@ -1,14 +1,22 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
-import { getCurrentEnvironment, getExSupabaseEndpoint } from '@/lib/config/configService';
+import {
+  applyRemoteResources,
+  getCurrentEnvironment,
+  getExSupabaseEndpoint,
+  getRemoteResourceVersion,
+  type RemoteResourcesPayload,
+} from '@/lib/config/configService';
 import { version as appVersion } from '../../../package.json';
 
 export interface OtaManifest {
-  version: string;
-  url: string;
-  checksum?: string;
+  version: string | null;
+  url: string | null;
+  checksum?: string | null;
   mandatory?: boolean;
-  releaseNotes?: string;
+  releaseNotes?: string | null;
+  resourceVersion?: number;
+  resources?: RemoteResourcesPayload;
 }
 
 export interface OtaCheckResult {
@@ -20,6 +28,8 @@ export interface OtaCheckResult {
   checksum?: string;
   mandatory?: boolean;
   releaseNotes?: string;
+  resourceUpdated?: boolean;
+  resourceVersion?: number;
   error?: string;
 }
 
@@ -73,29 +83,19 @@ export async function getCurrentBundleVersion(): Promise<string> {
 }
 
 /**
- * Checks the active backend host (Production or Staging) for a newer OTA web bundle.
- * Expected endpoint: GET {apiHost}/api/mobile/ota/latest?platform=android|ios&version=1.12.0
+ * Fetches the OTA & remote resources manifest from the active backend host
+ * (works on both web and native for remote resource overrides).
  */
-export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
-  const currentVersion = await getCurrentBundleVersion();
-
-  if (!Capacitor.isNativePlatform()) {
-    return {
-      available: false,
-      isWeb: true,
-      currentVersion,
-    };
-  }
-
+async function fetchOtaManifest(currentVersion: string, timeoutMs = 8000): Promise<OtaManifest> {
   const endpoint = `${getExSupabaseEndpoint().replace(/\/+$/, '')}/api/mobile/ota/latest`;
   const params = new URLSearchParams({
-    platform: Capacitor.getPlatform(),
+    platform: Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'all',
     version: currentVersion,
     channel: getCurrentEnvironment(),
   });
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${endpoint}?${params.toString()}`, {
@@ -105,18 +105,91 @@ export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
     });
 
     if (!response.ok) {
+      throw new Error(`Update server returned HTTP ${response.status}`);
+    }
+
+    return (await response.json()) as OtaManifest;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Checks the active backend host (Production or Staging) on app startup:
+ * 1. Downloads and caches any newer remote resource JSON (labels, flags, hosts).
+ * 2. On native platforms, downloads any newer OTA .zip bundle (and applies immediately if mandatory).
+ */
+export async function syncOtaAndResourcesOnStartup(): Promise<void> {
+  try {
+    const currentVersion = await getCurrentBundleVersion();
+    const manifest = await fetchOtaManifest(currentVersion, 3500);
+
+    if (
+      manifest?.resourceVersion &&
+      manifest.resourceVersion > getRemoteResourceVersion() &&
+      manifest.resources &&
+      Object.keys(manifest.resources).length > 0
+    ) {
+      await applyRemoteResources(manifest.resourceVersion, manifest.resources);
+    }
+
+    if (
+      Capacitor.isNativePlatform() &&
+      manifest?.version &&
+      manifest?.url &&
+      isNewerVersion(manifest.version, currentVersion)
+    ) {
+      const bundle = await CapacitorUpdater.download({
+        url: manifest.url,
+        version: manifest.version,
+        ...(manifest.checksum ? { checksum: manifest.checksum } : {}),
+      });
+      if (manifest.mandatory) {
+        await CapacitorUpdater.set({ id: bundle.id });
+      }
+    }
+  } catch (err) {
+    // Non-blocking on startup: fall back to cached/bundled resources silently
+    console.debug('[ota] startup sync skipped:', err);
+  }
+}
+
+/**
+ * Checks the active backend host (Production or Staging) for a newer OTA web bundle
+ * and applies any newer remote resource overrides.
+ */
+export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
+  const currentVersion = await getCurrentBundleVersion();
+
+  try {
+    const manifest = await fetchOtaManifest(currentVersion, 8000);
+
+    let resourceUpdated = false;
+    if (
+      manifest?.resourceVersion &&
+      manifest.resourceVersion > getRemoteResourceVersion() &&
+      manifest.resources &&
+      Object.keys(manifest.resources).length > 0
+    ) {
+      resourceUpdated = await applyRemoteResources(manifest.resourceVersion, manifest.resources);
+    }
+
+    if (!Capacitor.isNativePlatform()) {
       return {
         available: false,
+        isWeb: true,
         currentVersion,
-        error: `Update server returned HTTP ${response.status}`,
+        resourceUpdated,
+        resourceVersion: manifest.resourceVersion,
       };
     }
 
-    const manifest = (await response.json()) as Partial<OtaManifest>;
     if (!manifest?.version || !manifest?.url) {
       return {
         available: false,
         currentVersion,
+        resourceUpdated,
+        resourceVersion: manifest.resourceVersion,
       };
     }
 
@@ -126,18 +199,19 @@ export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
       currentVersion,
       latestVersion: manifest.version,
       downloadUrl: manifest.url,
-      checksum: manifest.checksum,
+      checksum: manifest.checksum ?? undefined,
       mandatory: manifest.mandatory,
-      releaseNotes: manifest.releaseNotes,
+      releaseNotes: manifest.releaseNotes ?? undefined,
+      resourceUpdated,
+      resourceVersion: manifest.resourceVersion,
     };
   } catch (err: any) {
     return {
       available: false,
+      isWeb: !Capacitor.isNativePlatform(),
       currentVersion,
       error: err?.name === 'AbortError' ? 'Update check timed out' : err?.message || 'Network error',
     };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
