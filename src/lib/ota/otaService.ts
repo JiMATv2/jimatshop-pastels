@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
-import { getExSupabaseEndpoint } from '@/lib/config/configService';
+import { getCurrentEnvironment, getExSupabaseEndpoint } from '@/lib/config/configService';
 import { version as appVersion } from '../../../package.json';
 
 export interface OtaManifest {
@@ -91,6 +91,7 @@ export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
   const params = new URLSearchParams({
     platform: Capacitor.getPlatform(),
     version: currentVersion,
+    channel: getCurrentEnvironment(),
   });
 
   const controller = new AbortController();
