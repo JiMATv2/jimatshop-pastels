@@ -789,7 +789,10 @@ export default function Products() {
           const productId = String(product.id);
           const campaignPromoPrice = campaignPromoPrices.get(productId);
           const buyerPromoPrice = buyerPromoPrices.get(productId);
-          const promoPrice = campaignPromoPrice ?? buyerPromoPrice ?? null;
+          const promoCandidates = [campaignPromoPrice, buyerPromoPrice].filter(
+            (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0,
+          );
+          const promoPrice = promoCandidates.length > 0 ? Math.min(...promoCandidates) : null;
           const hasPromo = promoPrice != null && Number.isFinite(promoPrice);
           // Prefer promo price when available; otherwise use catalog price.
           const displayPrice = hasPromo

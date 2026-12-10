@@ -18,6 +18,7 @@ export type CampaignInventory = {
   retail_price: number;
   promo_price: number;
   normal_price: number | null;
+  is_active?: boolean;
   buyer_id: string;
   buyer_name: string;
   buyer_address?: string | null;

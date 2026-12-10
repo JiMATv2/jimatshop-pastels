@@ -8,6 +8,7 @@ import { useCart } from "@/lib/cart/CartProvider";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import { ensureShopperId } from "@/lib/api/shopper";
 import { createMobileJimatshopOrder } from "@/lib/api/mobileOrders";
+import { fetchMobilePromos, type MobileOutletPrice } from "@/lib/api/mobileProducts";
 import { getPaymentRedirectBase } from "@/lib/payments/billplzRedirect";
 import { openPaymentGateway } from "@/lib/payments/openBillplzPayment";
 import { toast } from "@/hooks/use-toast";
@@ -29,7 +30,7 @@ const formatMYR = (amount: number) =>
 export default function Checkout() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { items, itemCount, subtotal, setQuantity, removeItem, clear } = useCart();
+  const { items, itemCount, subtotal: cartSubtotal, syncItemPrices, setQuantity, removeItem, clear } = useCart();
   const { buyerIds, outlets, isLoading: buyerIdsLoading, hasLocation } = useNearbyBuyerIds();
   const [submitting, setSubmitting] = useState(false);
   
@@ -87,22 +88,151 @@ export default function Checkout() {
     return Array.from(ids);
   }, [itemsByBuyer, primaryBuyerId]);
 
-  // Subtotal per buyer (for coin sufficiency checks when checkout creates multiple orders).
-  const subtotalByBuyer = React.useMemo(() => {
-    const m = new Map<string, number>();
+  const checkoutProductIds = React.useMemo(
+    () => Array.from(new Set(items.map((it) => it.productId).filter(Boolean))),
+    [items],
+  );
 
-    const add = (buyerId: string, amount: number) => {
-      m.set(buyerId, (m.get(buyerId) ?? 0) + amount);
+  // Reconcile live campaign & buyer discount promotion prices on every checkout visit
+  const { data: livePromoData, isLoading: isLivePricesLoading } = useQuery({
+    queryKey: [
+      "checkout-live-promos",
+      checkoutBuyerIds.join(","),
+      checkoutProductIds.join(","),
+    ],
+    queryFn: async () => {
+      if (checkoutBuyerIds.length === 0 || checkoutProductIds.length === 0) {
+        return null;
+      }
+      const resp = await fetchMobilePromos({
+        buyer_ids: checkoutBuyerIds,
+        product_ids: checkoutProductIds,
+      });
+      return resp.data;
+    },
+    enabled: checkoutBuyerIds.length > 0 && checkoutProductIds.length > 0,
+    staleTime: 10_000,
+    refetchOnMount: "always",
+  });
+
+  const liveOutletPriceMap = React.useMemo(() => {
+    const m = new Map<string, MobileOutletPrice>();
+    for (const row of livePromoData?.outlet_prices ?? []) {
+      if (row.buyer_id && row.product_id) {
+        m.set(`${row.buyer_id}:${row.product_id}`, row);
+      }
+    }
+    return m;
+  }, [livePromoData?.outlet_prices]);
+
+  const liveFallbackPromoByProduct = React.useMemo(() => {
+    const m = new Map<string, number>();
+    const consider = (productId?: string, rawPrice?: number | null) => {
+      if (!productId || rawPrice == null) return;
+      const p = typeof rawPrice === "number" ? rawPrice : Number(rawPrice);
+      if (!Number.isFinite(p) || p <= 0) return;
+      const prev = m.get(productId);
+      if (prev == null || p < prev) m.set(productId, p);
     };
+    for (const row of livePromoData?.campaign_promos ?? []) {
+      consider(String(row.product_id), row.promo_price);
+    }
+    for (const row of livePromoData?.buyer_promos ?? []) {
+      consider(String(row.product_id), row.promo_price);
+    }
+    return m;
+  }, [livePromoData?.campaign_promos, livePromoData?.buyer_promos]);
+
+  const resolveEffectiveItemPricing = React.useCallback(
+    (it: (typeof items)[number]) => {
+      const resolvedBuyerId = it.buyerId || primaryBuyerId;
+      const outletRow = resolvedBuyerId
+        ? liveOutletPriceMap.get(`${resolvedBuyerId}:${it.productId}`)
+        : undefined;
+
+      if (outletRow && outletRow.unit_price != null && Number(outletRow.unit_price) > 0) {
+        const unitPrice = Number(outletRow.unit_price);
+        const retailPrice =
+          outletRow.retail_price != null && Number(outletRow.retail_price) > unitPrice
+            ? Number(outletRow.retail_price)
+            : undefined;
+        return {
+          unitPrice,
+          originalUnitPrice: retailPrice,
+          buyerInventoryId: outletRow.buyer_inventory_id || it.buyerInventoryId,
+        };
+      }
+
+      const fallbackPromo = liveFallbackPromoByProduct.get(it.productId);
+      if (fallbackPromo != null && fallbackPromo > 0) {
+        const prevOriginal =
+          it.originalUnitPrice && it.originalUnitPrice > fallbackPromo
+            ? it.originalUnitPrice
+            : it.unitPrice > fallbackPromo
+              ? it.unitPrice
+              : undefined;
+        return {
+          unitPrice: fallbackPromo,
+          originalUnitPrice: prevOriginal,
+          buyerInventoryId: it.buyerInventoryId,
+        };
+      }
+
+      return {
+        unitPrice: it.unitPrice || 0,
+        originalUnitPrice:
+          it.originalUnitPrice && it.originalUnitPrice > (it.unitPrice || 0)
+            ? it.originalUnitPrice
+            : undefined,
+        buyerInventoryId: it.buyerInventoryId,
+      };
+    },
+    [primaryBuyerId, liveOutletPriceMap, liveFallbackPromoByProduct],
+  );
+
+  // Sync reconciled live prices back into CartProvider (localStorage) when fetched
+  useEffect(() => {
+    if (!livePromoData || items.length === 0) return;
+    const updates = items.map((it) => {
+      const resolved = resolveEffectiveItemPricing(it);
+      return {
+        productId: it.productId,
+        buyerId: it.buyerId,
+        unitPrice: resolved.unitPrice,
+        originalUnitPrice: resolved.originalUnitPrice,
+        buyerInventoryId: resolved.buyerInventoryId,
+      };
+    });
+    syncItemPrices(updates);
+  }, [livePromoData, items, resolveEffectiveItemPricing, syncItemPrices]);
+
+  const { subtotal, originalSubtotal, subtotalByBuyer } = React.useMemo(() => {
+    const m = new Map<string, number>();
+    let effTotal = 0;
+    let origTotal = 0;
 
     items.forEach((it) => {
+      const qty = it.quantity || 0;
+      const { unitPrice, originalUnitPrice } = resolveEffectiveItemPricing(it);
+      const lineTotal = unitPrice * qty;
+      const origLineTotal = (originalUnitPrice ?? unitPrice) * qty;
+      effTotal += lineTotal;
+      origTotal += origLineTotal;
+
       const buyerId = it.buyerId || primaryBuyerId;
-      if (!buyerId) return;
-      add(buyerId, (it.unitPrice || 0) * (it.quantity || 0));
+      if (buyerId) {
+        m.set(buyerId, (m.get(buyerId) ?? 0) + lineTotal);
+      }
     });
 
-    return m;
-  }, [items, primaryBuyerId]);
+    return {
+      subtotal: items.length > 0 ? effTotal : cartSubtotal,
+      originalSubtotal: items.length > 0 ? origTotal : cartSubtotal,
+      subtotalByBuyer: m,
+    };
+  }, [items, primaryBuyerId, resolveEffectiveItemPricing, cartSubtotal]);
+
+  const promoSavings = Math.max(0, originalSubtotal - subtotal);
 
   const [notes, setNotes] = useState("");
   const [applyCoins, setApplyCoins] = useState<boolean>(true);
@@ -300,6 +430,7 @@ export default function Checkout() {
     !submitting &&
     !buyerIdsLoading &&
     !coinsBalanceLoading &&
+    !isLivePricesLoading &&
     hasLocation;
 
   const checkoutBlockers = React.useMemo(() => {
@@ -319,6 +450,8 @@ export default function Checkout() {
       blockers.push("Preparing your shopper profile...");
     } else if (coinsBalanceLoading) {
       blockers.push("Loading coin balance...");
+    } else if (isLivePricesLoading) {
+      blockers.push("Checking latest promotion prices...");
     }
 
     return blockers;
@@ -330,6 +463,7 @@ export default function Checkout() {
     primaryBuyerId,
     shopperId,
     coinsBalanceLoading,
+    isLivePricesLoading,
   ]);
 
   const onCheckout = async () => {
@@ -397,7 +531,16 @@ export default function Checkout() {
           const coinsToUse = applyCoins ? (coinsAppliedByBuyer.get(buyerId) || 0) : 0;
           return {
             buyer_id: buyerId,
-            items: buyerItems.map((it) => ({ product_id: it.productId, quantity: it.quantity })),
+            items: buyerItems.map((it) => {
+              const resolved = resolveEffectiveItemPricing(it);
+              return {
+                product_id: it.productId,
+                quantity: it.quantity,
+                ...(resolved.buyerInventoryId
+                  ? { buyer_inventory_id: resolved.buyerInventoryId }
+                  : {}),
+              };
+            }),
             use_coins: coinsToUse > 0 && !effectiveUsePlatformCoins,
             use_platform_coins: coinsToUse > 0 && effectiveUsePlatformCoins,
             coins_amount: coinsToUse,
@@ -467,7 +610,16 @@ export default function Checkout() {
       const singleRes = await createMobileJimatshopOrder({
         buyer_id: singleOrder.buyerId,
         shopper_id: resolvedShopperId,
-        items: singleOrder.items.map((it) => ({ product_id: it.productId, quantity: it.quantity })),
+        items: singleOrder.items.map((it) => {
+          const resolved = resolveEffectiveItemPricing(it);
+          return {
+            product_id: it.productId,
+            quantity: it.quantity,
+            ...(resolved.buyerInventoryId
+              ? { buyer_inventory_id: resolved.buyerInventoryId }
+              : {}),
+          };
+        }),
         shipping_address: null,
         notes: notes.trim() || null,
         use_coins: coinsToUse > 0 && !effectiveUsePlatformCoins,
@@ -583,71 +735,97 @@ export default function Checkout() {
               </div>
             )}
 
-            {buyerItems.map((it) => (
-              <div key={`${it.productId}-${it.buyerId || 'none'}`} className="jimat-card p-3">
-                <div className="flex gap-3">
-                  <div className="w-16 h-16 rounded-xl bg-muted overflow-hidden flex items-center justify-center shrink-0">
-                    {it.image ? (
-                      <img src={it.image} alt={it.name} className="w-full h-full object-cover" />
-                    ) : null}
-                  </div>
+            {buyerItems.map((it) => {
+              const { unitPrice: effUnitPrice, originalUnitPrice: effOriginalPrice } =
+                resolveEffectiveItemPricing(it);
+              const isDiscounted =
+                typeof effOriginalPrice === "number" && effOriginalPrice > effUnitPrice;
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-foreground line-clamp-2">{it.name}</p>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          {checkoutBuyerIds.length > 1 && (
-                            <span className="text-[11px] text-primary font-medium">{shopName}</span>
+              return (
+                <div key={`${it.productId}-${it.buyerId || 'none'}`} className="jimat-card p-3">
+                  <div className="flex gap-3">
+                    <div className="w-16 h-16 rounded-xl bg-muted overflow-hidden flex items-center justify-center shrink-0">
+                      {it.image ? (
+                        <img src={it.image} alt={it.name} className="w-full h-full object-cover" />
+                      ) : null}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-sm font-semibold text-foreground line-clamp-2">{it.name}</p>
+                            {isDiscounted && (
+                              <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                                PROMO
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 mt-0.5">
+                            {checkoutBuyerIds.length > 1 && (
+                              <span className="text-[11px] text-primary font-medium">{shopName}</span>
+                            )}
+                            {it.unitLabel ? (
+                              <span className="text-xs text-muted-foreground">{it.unitLabel}</span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="shrink-0"
+                          onClick={() => removeItem(it.productId, it.buyerId)}
+                          aria-label={`Remove ${it.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </div>
+
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <div className="flex items-baseline gap-1.5">
+                          <p className="text-sm font-bold text-primary">{formatMYR(effUnitPrice)}</p>
+                          {isDiscounted && (
+                            <span className="text-xs text-muted-foreground line-through">
+                              {formatMYR(effOriginalPrice)}
+                            </span>
                           )}
-                          {it.unitLabel ? (
-                            <span className="text-xs text-muted-foreground">{it.unitLabel}</span>
-                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={() => setQuantity(it.productId, it.quantity - 1, it.buyerId)}
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </Button>
+                          <span className="text-sm w-6 text-center">{it.quantity}</span>
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={() => setQuantity(it.productId, it.quantity + 1, it.buyerId)}
+                            aria-label="Increase quantity"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </Button>
                         </div>
                       </div>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="shrink-0"
-                        onClick={() => removeItem(it.productId, it.buyerId)}
-                        aria-label={`Remove ${it.name}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </Button>
-                    </div>
 
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <p className="text-sm font-bold text-primary">{formatMYR(it.unitPrice)}</p>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-8 w-8"
-                          onClick={() => setQuantity(it.productId, it.quantity - 1, it.buyerId)}
-                          aria-label="Decrease quantity"
-                        >
-                          <Minus className="w-4 h-4" />
-                        </Button>
-                        <span className="text-sm w-6 text-center">{it.quantity}</span>
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-8 w-8"
-                          onClick={() => setQuantity(it.productId, it.quantity + 1, it.buyerId)}
-                          aria-label="Increase quantity"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </Button>
-                      </div>
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        Line total: {formatMYR(effUnitPrice * it.quantity)}
+                        {isDiscounted && (
+                          <span className="ml-1.5 line-through">
+                            {formatMYR(effOriginalPrice * it.quantity)}
+                          </span>
+                        )}
+                      </p>
                     </div>
-
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      Line total: {formatMYR(it.unitPrice * it.quantity)}
-                    </p>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         );
       })}
@@ -918,6 +1096,18 @@ export default function Checkout() {
   const summaryCard = (
     <div className="jimat-card p-4 space-y-4">
       <div className="space-y-1.5">
+        {promoSavings > 0.001 && (
+          <>
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Retail Total</span>
+              <span className="line-through">{formatMYR(originalSubtotal)}</span>
+            </div>
+            <div className="flex items-center justify-between text-xs text-red-600 dark:text-red-400 font-medium">
+              <span>Promotion / Campaign Savings</span>
+              <span>-{formatMYR(promoSavings)}</span>
+            </div>
+          </>
+        )}
         <div className="flex items-center justify-between text-sm">
           <span className="text-muted-foreground">Subtotal ({itemCount} items)</span>
           <span className="font-semibold text-foreground">{formatMYR(subtotal)}</span>

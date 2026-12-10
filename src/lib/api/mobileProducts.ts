@@ -49,6 +49,15 @@ export interface MobileProductsResponse {
   };
 }
 
+export interface MobileOutletPrice {
+  buyer_id: string;
+  product_id: string;
+  buyer_inventory_id: string;
+  retail_price: number | null;
+  promo_price: number | null;
+  unit_price: number | null;
+}
+
 export interface MobilePromosResponse {
   success: boolean;
   data: {
@@ -56,6 +65,7 @@ export interface MobilePromosResponse {
     buyer_promo_product_ids: string[];
     campaign_promos: Array<{ product_id: string; promo_price: number | null }>;
     buyer_promos: Array<{ product_id: string; promo_price: number | null }>;
+    outlet_prices?: MobileOutletPrice[];
   };
 }
 

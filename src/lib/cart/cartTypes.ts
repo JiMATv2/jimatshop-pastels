@@ -4,6 +4,7 @@ export type CartItem = {
   image?: string;
   unitLabel?: string;
   unitPrice: number;
+  originalUnitPrice?: number;
   quantity: number;
   // Buyer/retailer information - required to ensure correct order processing
   buyerId?: string;

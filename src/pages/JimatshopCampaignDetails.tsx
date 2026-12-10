@@ -31,19 +31,31 @@ const JimatshopCampaignDetails = () => {
   const campaign = campaignResp?.data?.[0];
   const inventories = inventoryResp?.data || [];
 
-  const statusBadge = useMemo(() => {
+  const campaignStatus = useMemo<"upcoming" | "ended" | "active" | null>(() => {
     if (!campaign) return null;
-    const now = new Date();
-    const start = new Date(campaign.start_date);
-    const end = new Date(campaign.end_date);
-    if (now < start) {
+    const todayStr = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kuala_Lumpur",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const startStr = String(campaign.start_date || "").slice(0, 10);
+    const endStr = String(campaign.end_date || "").slice(0, 10);
+    if (startStr && todayStr < startStr) return "upcoming";
+    if (endStr && todayStr > endStr) return "ended";
+    return "active";
+  }, [campaign]);
+
+  const statusBadge = useMemo(() => {
+    if (!campaignStatus) return null;
+    if (campaignStatus === "upcoming") {
       return <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">Upcoming</Badge>;
     }
-    if (now > end) {
+    if (campaignStatus === "ended") {
       return <Badge variant="outline" className="bg-gray-50 text-gray-700 border-gray-200">Ended</Badge>;
     }
     return <Badge variant="outline" className="bg-green-50 text-green-700 border-green-200">Active</Badge>;
-  }, [campaign]);
+  }, [campaignStatus]);
 
   const participatingOutlets = useMemo(() => {
     const byBuyerId = new Map<string, { id: string; name: string; address?: string | null }>();
@@ -131,25 +143,33 @@ const JimatshopCampaignDetails = () => {
         <p className="text-sm text-muted-foreground">No inventory available for this campaign yet.</p>
       ) : (
         <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
-          {inventories.map((item, index) => (
-            <div key={item.inventory_id} className="relative">
-              {item.promo_price != null && (
-                <span className="absolute top-2 left-2 z-10 rounded-full bg-primary px-2 py-1 text-xs font-semibold text-white">
-                  Promo RM{Number(item.promo_price).toFixed(2)}
-                </span>
-              )}
-              <InventoryCard
-                inventoryId={item.inventory_id}
-                productId={item.product_id}
-                productName={item.product_name}
-                buyerName={item.buyer_name}
-                price={item.promo_price ?? item.retail_price}
-                stockLevel={item.stock_level}
-                coverImageUrl={item.cover_image_url}
-                delay={index * 40}
-              />
-            </div>
-          ))}
+          {inventories.map((item, index) => {
+            const promoActive =
+              (item.is_active ?? campaignStatus === "active") &&
+              item.promo_price != null &&
+              Number(item.promo_price) > 0;
+            const effectivePrice = promoActive ? item.promo_price : item.retail_price;
+            return (
+              <div key={item.inventory_id} className="relative">
+                {promoActive && (
+                  <span className="absolute top-2 left-2 z-10 rounded-full bg-primary px-2 py-1 text-xs font-semibold text-white">
+                    Promo RM{Number(item.promo_price).toFixed(2)}
+                  </span>
+                )}
+                <InventoryCard
+                  inventoryId={item.inventory_id}
+                  productId={item.product_id}
+                  productName={item.product_name}
+                  buyerName={item.buyer_name}
+                  price={effectivePrice}
+                  originalPrice={promoActive ? item.retail_price : undefined}
+                  stockLevel={item.stock_level}
+                  coverImageUrl={item.cover_image_url}
+                  delay={index * 40}
+                />
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

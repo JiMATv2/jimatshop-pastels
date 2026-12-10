@@ -7,6 +7,7 @@ export type InventoryCardProps = {
   productName: string;
   buyerName: string;
   price: number;
+  originalPrice?: number;
   stockLevel: number;
   coverImageUrl: string;
   soldQty?: number;
@@ -19,6 +20,7 @@ export function InventoryCard({
   productName,
   buyerName,
   price,
+  originalPrice,
   stockLevel,
   coverImageUrl,
   soldQty,
@@ -26,12 +28,24 @@ export function InventoryCard({
 }: InventoryCardProps) {
   const navigate = useNavigate();
   const displayPrice = typeof price === "number" ? price : Number(price);
+  const displayOriginalPrice =
+    typeof originalPrice === "number"
+      ? originalPrice
+      : originalPrice != null
+        ? Number(originalPrice)
+        : null;
+  const showOriginalPrice =
+    typeof displayOriginalPrice === "number" &&
+    Number.isFinite(displayOriginalPrice) &&
+    displayOriginalPrice > displayPrice;
 
   return (
     <div
       className={cn("jimat-card animate-slide-up cursor-pointer")}
       style={{ animationDelay: `${delay}ms` }}
-      onClick={() => navigate(`/product/${productId}`)}
+      onClick={() =>
+        navigate(inventoryId ? `/inventory/${inventoryId}` : `/product/${productId}`)
+      }
     >
       <div className="relative p-3">
         <div className="aspect-square bg-muted rounded-xl mb-3 flex items-center justify-center overflow-hidden">
@@ -53,9 +67,16 @@ export function InventoryCard({
           ) : null}
 
           <div className="flex items-center justify-between pt-2">
-            <span className="text-base font-bold text-primary">
-              RM{Number.isFinite(displayPrice) ? displayPrice.toFixed(2) : "0.00"}
-            </span>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-base font-bold text-primary">
+                RM{Number.isFinite(displayPrice) ? displayPrice.toFixed(2) : "0.00"}
+              </span>
+              {showOriginalPrice && (
+                <span className="text-xs text-muted-foreground line-through">
+                  RM{displayOriginalPrice.toFixed(2)}
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </div>

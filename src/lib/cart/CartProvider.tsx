@@ -2,12 +2,21 @@ import * as React from "react";
 import { toast } from "@/hooks/use-toast";
 import type { CartItem, CartStateV1 } from "./cartTypes";
 
+export type CartPriceUpdate = {
+  productId: string;
+  buyerId?: string;
+  unitPrice: number;
+  originalUnitPrice?: number;
+  buyerInventoryId?: string;
+};
+
 type CartContextValue = {
   buyerId: string | null;
   items: CartItem[];
   itemCount: number;
   subtotal: number;
   addItem: (item: Omit<CartItem, "quantity">, qty?: number) => void;
+  syncItemPrices: (updates: CartPriceUpdate[]) => void;
   setQuantity: (productId: string, qty: number, buyerId?: string) => void;
   removeItem: (productId: string, buyerId?: string) => void;
   clear: () => void;
@@ -79,7 +88,13 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         );
         if (idx === -1) return [...prev, { ...item, quantity: addQty }];
         const next = [...prev];
-        next[idx] = { ...next[idx], quantity: normalizeQty(next[idx].quantity + addQty) };
+        next[idx] = {
+          ...next[idx],
+          ...item,
+          buyerInventoryId: item.buyerInventoryId ?? next[idx].buyerInventoryId,
+          buyerName: item.buyerName ?? next[idx].buyerName,
+          quantity: normalizeQty(next[idx].quantity + addQty),
+        };
         return next;
       });
 
@@ -90,6 +105,50 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     },
     [],
   );
+
+  const syncItemPrices = React.useCallback((updates: CartPriceUpdate[]) => {
+    if (!updates || updates.length === 0) return;
+
+    setItems((prev) => {
+      let changed = false;
+      const next = prev.map((p) => {
+        const match = updates.find(
+          (u) =>
+            u.productId === p.productId &&
+            (u.buyerId ? p.buyerId === u.buyerId || !p.buyerId : !p.buyerId),
+        );
+        if (!match || !Number.isFinite(match.unitPrice) || match.unitPrice <= 0) {
+          return p;
+        }
+
+        const nextOriginal =
+          match.originalUnitPrice != null &&
+          Number.isFinite(match.originalUnitPrice) &&
+          match.originalUnitPrice > match.unitPrice
+            ? match.originalUnitPrice
+            : undefined;
+        const nextInvId = match.buyerInventoryId ?? p.buyerInventoryId;
+
+        if (
+          p.unitPrice === match.unitPrice &&
+          p.originalUnitPrice === nextOriginal &&
+          p.buyerInventoryId === nextInvId
+        ) {
+          return p;
+        }
+
+        changed = true;
+        return {
+          ...p,
+          unitPrice: match.unitPrice,
+          originalUnitPrice: nextOriginal,
+          buyerInventoryId: nextInvId,
+        };
+      });
+
+      return changed ? next : prev;
+    });
+  }, []);
 
   const setQuantity = React.useCallback((productId: string, qty: number, buyerId?: string) => {
     const q = Math.max(0, Math.min(999, Math.floor(qty)));
@@ -131,11 +190,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       itemCount,
       subtotal,
       addItem,
+      syncItemPrices,
       setQuantity,
       removeItem,
       clear,
     }),
-    [buyerId, items, itemCount, subtotal, addItem, setQuantity, removeItem, clear],
+    [buyerId, items, itemCount, subtotal, addItem, syncItemPrices, setQuantity, removeItem, clear],
   );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;

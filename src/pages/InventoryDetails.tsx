@@ -99,6 +99,7 @@ export default function InventoryDetails() {
         image: inv.cover_image_url || undefined,
         unitLabel: `${inv.buyer_name}`,
         unitPrice,
+        originalUnitPrice: inv.retail_price > unitPrice ? inv.retail_price : undefined,
         buyerId: inv.buyer_id,
         buyerInventoryId: inv.inventory_id,
         buyerName: inv.buyer_name,

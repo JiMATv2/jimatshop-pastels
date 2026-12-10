@@ -277,6 +277,12 @@ export default function ProductDetails() {
     null;
 
   const effectiveUnitPrice = getInventoryUnitPrice(preferredInventory);
+  const effectiveOriginalPrice =
+    preferredInventory && preferredInventory.retail_price > effectiveUnitPrice
+      ? preferredInventory.retail_price
+      : product?.originalPrice && product.originalPrice > effectiveUnitPrice
+        ? product.originalPrice
+        : undefined;
 
   const outletDistanceMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -315,9 +321,10 @@ export default function ProductDetails() {
   const hasStock =
     inventories.some((inv) => inv.stock_level > 0) || Boolean(product?.inStock);
 
-  const discount = product?.originalPrice
-    ? Math.round(((product.originalPrice - basePrice) / product.originalPrice) * 100)
-    : 0;
+  const discount =
+    effectiveOriginalPrice && effectiveOriginalPrice > effectiveUnitPrice
+      ? Math.round(((effectiveOriginalPrice - effectiveUnitPrice) / effectiveOriginalPrice) * 100)
+      : 0;
 
   if (loading) {
     return (
@@ -362,6 +369,7 @@ export default function ProductDetails() {
         image: product.image,
         unitLabel: product.unit,
         unitPrice,
+        originalUnitPrice: inv.retail_price > unitPrice ? inv.retail_price : undefined,
         buyerId: inv.buyer_id,
         buyerInventoryId: inv.inventory_id,
         buyerName: inv.buyer_name,
@@ -551,9 +559,9 @@ export default function ProductDetails() {
         <span className="text-2xl font-bold text-primary">
           {formatMYR(effectiveUnitPrice)}
         </span>
-        {product.originalPrice && product.originalPrice > effectiveUnitPrice && (
+        {effectiveOriginalPrice && effectiveOriginalPrice > effectiveUnitPrice && (
           <span className="text-lg text-muted-foreground line-through">
-            {formatMYR(product.originalPrice)}
+            {formatMYR(effectiveOriginalPrice)}
           </span>
         )}
         {discount > 0 && (
@@ -686,6 +694,11 @@ export default function ProductDetails() {
                     <div className="text-base font-bold text-primary">
                       {formatMYR(getInventoryUnitPrice(inv))}
                     </div>
+                    {inv.retail_price > getInventoryUnitPrice(inv) && (
+                      <div className="text-xs text-muted-foreground line-through">
+                        {formatMYR(inv.retail_price)}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -822,6 +835,11 @@ export default function ProductDetails() {
                     </div>
                     <div className="text-right">
                       <div className="font-bold text-primary text-sm">{formatMYR(unitPrice)}</div>
+                      {inv.retail_price > unitPrice && (
+                        <div className="text-xs text-muted-foreground line-through">
+                          {formatMYR(inv.retail_price)}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <Button

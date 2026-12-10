@@ -27,6 +27,7 @@ export function getMobileOrdersClientConfig(): MobileOrdersClientConfig {
 export type MobileCreateJimatshopOrderItem = {
   product_id: string;
   quantity: number;
+  buyer_inventory_id?: string;
 };
 
 export type MobileCreateJimatshopOrderRequest = {
