@@ -87,6 +87,7 @@ export const BottomNav = ({ className }: { className?: string } = {}) => {
         <div className="flex items-center justify-around max-w-md mx-auto">
           <MobileNavItem icon={<Home className="w-5 h-5" />} label="Home" to="/" />
           <MobileNavItem icon={<Grid3X3 className="w-5 h-5" />} label="Browse" to="/categories" />
+          <MobileNavItem icon={<Store className="w-5 h-5" />} label="Outlets" to="/shops" />
           <MobileNavItem icon={<ShoppingBag className="w-5 h-5" />} label="Orders" to="/orders" />
           <MobileNavItem icon={<Heart className="w-5 h-5" />} label="Saved" to="/wishlist" />
           <MobileNavItem icon={<User className="w-5 h-5" />} label="Profile" to="/profile" />
