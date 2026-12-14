@@ -9,7 +9,7 @@ import { getMobileOrdersClientConfig } from "@/lib/api/mobileOrders";
 import { supabase } from "@/lib/supabase/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Download, FileText } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Capacitor } from "@capacitor/core";
 import { Browser } from "@capacitor/browser";
@@ -90,6 +90,7 @@ export default function OrderDetails() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const handledPaymentReturn = useRef(false);
+  const [showRefundReason, setShowRefundReason] = useState(false);
 
   const id = orderId ?? "";
 
@@ -381,14 +382,7 @@ export default function OrderDetails() {
     </div>
   ) : null;
 
-  const refundCard = data?.order.status === "completed" ? (() => {
-    const completedDate = data.delivery?.delivery_date 
-      ? new Date(data.delivery.delivery_date) 
-      : new Date(data.order.updated_at);
-    
-    const currentDate = new Date();
-    const daysDifference = Math.floor((currentDate.getTime() - completedDate.getTime()) / (1000 * 3600 * 24));
-    const isWithin7Days = daysDifference < 7;
+  const refundCard = data ? (() => {
     const hasRefund = Boolean(data.order.refund_status);
 
     if (hasRefund) {
@@ -412,7 +406,24 @@ export default function OrderDetails() {
       );
     }
 
-    if (isWithin7Days) {
+    const completedDate = data.delivery?.delivery_date
+      ? new Date(data.delivery.delivery_date)
+      : new Date(data.order.updated_at);
+    const daysDifference = Math.floor((Date.now() - completedDate.getTime()) / (1000 * 3600 * 24));
+    const isCompleted = data.order.status === "completed";
+    const isWithin7Days = daysDifference < 7;
+
+    let ineligibleReason: string | null = null;
+    if (!isCompleted) {
+      ineligibleReason =
+        data.order.status === "cancelled"
+          ? "Cancelled orders are not eligible for a refund."
+          : `Refunds are only available once the order is completed (current status: ${data.order.status}).`;
+    } else if (!isWithin7Days) {
+      ineligibleReason = "The 7-day refund window for this completed order has expired.";
+    }
+
+    if (!ineligibleReason) {
       return (
         <div className="jimat-card p-4 flex flex-col gap-2">
           <p className="text-sm font-semibold text-foreground">Need a refund?</p>
@@ -422,7 +433,7 @@ export default function OrderDetails() {
           <button
             type="button"
             onClick={() => navigate(`/orders/${data.order.id}/refund`)}
-            className="mt-2 w-full py-2 bg-primary text-primary-foreground hover:bg-primary/90 font-medium rounded-xl text-sm transition-colors text-center font-semibold"
+            className="mt-2 w-full py-2 bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl text-sm transition-colors text-center font-semibold"
             data-testid="request-refund-btn"
           >
             Request Refund
@@ -431,7 +442,31 @@ export default function OrderDetails() {
       );
     }
 
-    return null;
+    return (
+      <div className="jimat-card p-4 flex flex-col gap-2">
+        <p className="text-sm font-semibold text-foreground">Need a refund?</p>
+        <button
+          type="button"
+          aria-disabled="true"
+          onClick={() => {
+            setShowRefundReason(true);
+            toast({
+              title: "Refund unavailable",
+              description: ineligibleReason,
+            });
+          }}
+          className="mt-1 w-full py-2 bg-muted text-muted-foreground opacity-70 cursor-not-allowed rounded-xl text-sm text-center font-semibold"
+          data-testid="request-refund-disabled-btn"
+        >
+          Request Refund
+        </button>
+        {showRefundReason && (
+          <p className="text-xs text-muted-foreground mt-1" data-testid="refund-ineligible-reason">
+            {ineligibleReason}
+          </p>
+        )}
+      </div>
+    );
   })() : null;
 
   const shippingCard = shippingLines.length ? (
