@@ -114,13 +114,21 @@ async function fetchOtaManifest(currentVersion: string, timeoutMs = 8000): Promi
   }
 }
 
+export type OtaStartupStatus =
+  | { phase: "checking" }
+  | { phase: "downloading"; version: string; mandatory: boolean }
+  | { phase: "applying"; version: string };
+
 /**
  * Checks the active backend host (Production or Staging) on app startup:
  * 1. Downloads and caches any newer remote resource JSON (labels, flags, hosts).
  * 2. On native platforms, downloads any newer OTA .zip bundle (and applies immediately if mandatory).
  */
-export async function syncOtaAndResourcesOnStartup(): Promise<void> {
+export async function syncOtaAndResourcesOnStartup(
+  onStatus?: (status: OtaStartupStatus) => void,
+): Promise<void> {
   try {
+    onStatus?.({ phase: "checking" });
     const currentVersion = await getCurrentBundleVersion();
     const manifest = await fetchOtaManifest(currentVersion, 3500);
 
@@ -139,12 +147,18 @@ export async function syncOtaAndResourcesOnStartup(): Promise<void> {
       manifest?.url &&
       isNewerVersion(manifest.version, currentVersion)
     ) {
+      onStatus?.({
+        phase: "downloading",
+        version: manifest.version,
+        mandatory: Boolean(manifest.mandatory),
+      });
       const bundle = await CapacitorUpdater.download({
         url: manifest.url,
         version: manifest.version,
         ...(manifest.checksum ? { checksum: manifest.checksum } : {}),
       });
       if (manifest.mandatory) {
+        onStatus?.({ phase: "applying", version: manifest.version });
         await CapacitorUpdater.set({ id: bundle.id });
       }
     }

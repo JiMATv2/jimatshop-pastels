@@ -1,5 +1,6 @@
 import { Header } from "@/components/layout/Header";
 import { BottomNav } from "@/components/layout/BottomNav";
+import { FullPageSpinner } from "@/components/layout/FullPageSpinner";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -518,6 +519,12 @@ const Profile = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {installingUpdate && otaUpdateInfo?.mandatory && (
+        <FullPageSpinner
+          title={`Mandatory update (v${otaUpdateInfo.latestVersion})`}
+          description="Downloading and applying the latest version. Please keep the app open."
+        />
+      )}
     </>
   );
 };
